@@ -1481,6 +1481,153 @@ static void strikethrough_multiline_sourcepos(test_batch_runner *runner) {
   cmark_parser_free(parser);
 }
 
+
+// Inline nodes as `type line:col-line:col "literal"`, one per line.
+static char *inline_summary(const char *markdown, int options, const char *extensions) {
+  cmark_gfm_core_extensions_ensure_registered();
+  cmark_parser *parser = cmark_parser_new(options | CMARK_OPT_SOURCEPOS);
+  char names[256];
+  strncpy(names, extensions, sizeof(names) - 1);
+  names[sizeof(names) - 1] = 0;
+  for (char *name = strtok(names, " "); name; name = strtok(NULL, " "))
+    cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(name));
+  cmark_parser_feed(parser, markdown, strlen(markdown));
+  cmark_node *doc = cmark_parser_finish(parser);
+
+  cmark_strbuf out = CMARK_BUF_INIT(cmark_get_default_mem_allocator());
+  cmark_iter *iter = cmark_iter_new(doc);
+  cmark_event_type ev;
+  while ((ev = cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
+    cmark_node *node = cmark_iter_get_node(iter);
+    if (ev != CMARK_EVENT_ENTER)
+      continue;
+    const char *type = cmark_node_get_type_string(node);
+    if (strcmp(type, "text") && strcmp(type, "code") && strcmp(type, "wikilink"))
+      continue;
+    char line[512];
+    snprintf(line, sizeof(line), "%s %d:%d-%d:%d", type,
+             cmark_node_get_start_line(node), cmark_node_get_start_column(node),
+             cmark_node_get_end_line(node), cmark_node_get_end_column(node));
+    cmark_strbuf_puts(&out, line);
+    if (!strcmp(type, "wikilink")) {
+      static const char *part_names[] = {"target", "subpath", "alias"};
+      if (cmark_gfm_extensions_get_wikilink_is_embed(node))
+        cmark_strbuf_puts(&out, " embed");
+      for (int part = 0; part < 3; part++) {
+        int start, end;
+        if (!cmark_gfm_extensions_get_wikilink_part_columns(node, (cmark_gfm_wikilink_part)part, &start, &end))
+          continue;
+        snprintf(line, sizeof(line), " %s=\"%s\"@%d-%d", part_names[part],
+                 cmark_gfm_extensions_get_wikilink_part(node, (cmark_gfm_wikilink_part)part), start, end);
+        cmark_strbuf_puts(&out, line);
+      }
+    } else {
+      snprintf(line, sizeof(line), " \"%s\"", cmark_node_get_literal(node));
+      cmark_strbuf_puts(&out, line);
+    }
+    cmark_strbuf_putc(&out, '\n');
+  }
+  cmark_iter_free(iter);
+  cmark_node_free(doc);
+  cmark_parser_free(parser);
+  return (char *)cmark_strbuf_detach(&out);
+}
+
+static void check_inlines(test_batch_runner *runner, const char *markdown, int options,
+                          const char *extensions, const char *expected, const char *message) {
+  char *summary = inline_summary(markdown, options, extensions);
+  STR_EQ(runner, summary, expected, "%s", message);
+  free(summary);
+}
+
+static void continuation_line_sourcepos(test_batch_runner *runner) {
+  check_inlines(runner, "first line\n   indented continuation\n", 0, "",
+                "text 1:1-1:10 \"first line\"\n"
+                "text 2:4-2:24 \"indented continuation\"\n",
+                "indented continuation line");
+  check_inlines(runner, "> quote\nlazy continuation\n", 0, "",
+                "text 1:3-1:7 \"quote\"\n"
+                "text 2:1-2:17 \"lazy continuation\"\n",
+                "lazy continuation line in a block quote");
+  check_inlines(runner, "- item\n    deeper continuation\n", 0, "",
+                "text 1:3-1:6 \"item\"\n"
+                "text 2:5-2:23 \"deeper continuation\"\n",
+                "continuation indented deeper than the list item");
+  check_inlines(runner, "[ref]: /url\nafter *the* definition\n", 0, "",
+                "text 2:1-2:6 \"after \"\n"
+                "text 2:8-2:10 \"the\"\n"
+                "text 2:12-2:22 \" definition\"\n",
+                "paragraph after a reference definition");
+  check_inlines(runner, "trailing  \nspaces\n", 0, "",
+                "text 1:1-1:8 \"trailing\"\n"
+                "text 2:1-2:6 \"spaces\"\n",
+                "text before a hard break doesn't cover the spaces");
+}
+
+static void table_escaped_pipe_sourcepos(test_batch_runner *runner) {
+  check_inlines(runner, "| a |\n|---|\n| x \\| y `c\\|d` z |\n", 0, "table",
+                "text 1:3-1:3 \"a\"\n"
+                "text 3:3-3:9 \"x | y \"\n"
+                "code 3:11-3:14 \"c|d\"\n"
+                "text 3:16-3:17 \" z\"\n",
+                "columns after an escaped pipe in a table cell");
+}
+
+static void wikilinks(test_batch_runner *runner) {
+  check_inlines(runner, "see [[Note]] and [[ Dir/Note#Head | the alias ]]\n", 0, "wikilink",
+                "text 1:1-1:4 \"see \"\n"
+                "wikilink 1:5-1:12 target=\"Note\"@7-11\n"
+                "text 1:13-1:17 \" and \"\n"
+                "wikilink 1:18-1:48 target=\"Dir/Note\"@21-29 subpath=\"Head\"@30-34 alias=\"the alias\"@37-46\n",
+                "wikilink parts and their columns");
+  check_inlines(runner, "![[img.png]] [[#Heading]] [[Note#^block]]\n", 0, "wikilink",
+                "wikilink 1:1-1:12 embed target=\"img.png\"@4-11\n"
+                "text 1:13-1:13 \" \"\n"
+                "wikilink 1:14-1:25 target=\"\"@16-16 subpath=\"Heading\"@17-24\n"
+                "text 1:26-1:26 \" \"\n"
+                "wikilink 1:27-1:41 target=\"Note\"@29-33 subpath=\"^block\"@34-40\n",
+                "embeds, headings and block references");
+  check_inlines(runner, "[[_draft_]] *[[a*b]]* [[https://x.org]]\n", 0, "wikilink autolink",
+                "wikilink 1:1-1:11 target=\"_draft_\"@3-10\n"
+                "text 1:12-1:12 \" \"\n"
+                "wikilink 1:14-1:20 target=\"a*b\"@16-19\n"
+                "text 1:22-1:22 \" \"\n"
+                "wikilink 1:23-1:39 target=\"https://x.org\"@25-38\n",
+                "wikilink content is literal");
+  check_inlines(runner, "[[a [[b]] \\[[c]] `[[d]]` [[e\nf]] [[]]\n", 0, "wikilink",
+                "text 1:1-1:4 \"[[a \"\n"
+                "wikilink 1:5-1:9 target=\"b\"@7-8\n"
+                "text 1:10-1:17 \" [[c]] \"\n"
+                "code 1:19-1:23 \"[[d]]\"\n"
+                "text 1:25-1:28 \" [[e\"\n"
+                "text 2:1-2:8 \"f]] [[]]\"\n",
+                "no wikilinks: nested, escaped, in code, across lines, empty");
+  check_inlines(runner, "| a |\n|---|\n| [[Note\\|alias]] |\n", 0, "table wikilink",
+                "text 1:3-1:3 \"a\"\n"
+                "wikilink 3:3-3:17 target=\"Note\"@5-9 alias=\"alias\"@11-16\n",
+                "escaped pipe as alias separator in a table");
+  check_inlines(runner, "text [[Note\\|alias]]\n", 0, "wikilink",
+                "text 1:1-1:5 \"text \"\n"
+                "wikilink 1:6-1:20 target=\"Note\"@8-12 alias=\"alias\"@14-19\n",
+                "escaped pipe as alias separator outside a table");
+
+}
+
+static void separate_escapes(test_batch_runner *runner) {
+  check_inlines(runner, "a \\*b\\* &amp; c\n", CMARK_OPT_SEPARATE_ESCAPES, "",
+                "text 1:1-1:2 \"a \"\n"
+                "text 1:3-1:4 \"*\"\n"
+                "text 1:5-1:5 \"b\"\n"
+                "text 1:6-1:7 \"*\"\n"
+                "text 1:8-1:8 \" \"\n"
+                "text 1:9-1:13 \"&\"\n"
+                "text 1:14-1:15 \" c\"\n",
+                "escapes and entities in text nodes of their own");
+  check_inlines(runner, "a \\*b\\* &amp; c\n", 0, "",
+                "text 1:1-1:15 \"a *b* & c\"\n",
+                "merged without the option");
+}
+
 static void compare_table_spans_html(test_batch_runner *runner, const char *markdown, bool use_ditto,
                                      const char *expected_html, const char *msg) {
   int options = CMARK_OPT_TABLE_SPANS;
@@ -1673,6 +1820,10 @@ int main() {
   parser_interrupt(runner);
   strikethrough_multiline_sourcepos(runner);
   table_spans(runner);
+  continuation_line_sourcepos(runner);
+  table_escaped_pipe_sourcepos(runner);
+  wikilinks(runner);
+  separate_escapes(runner);
 
   test_print_summary(runner);
   retval = test_ok(runner) ? 0 : 1;

@@ -229,8 +229,18 @@ static inline bool contains_inlines(cmark_node *node) {
           node->type == CMARK_NODE_HEADING);
 }
 
+static void add_line_offset(cmark_node *node, bufsize_t offset, cmark_parser *parser) {
+  if (node->line_offsets_count == node->line_offsets_capacity) {
+    int capacity = node->line_offsets_capacity ? 2 * node->line_offsets_capacity : 4;
+    node->line_offsets = (bufsize_t *)parser->mem->realloc(
+        node->line_offsets, capacity * sizeof(bufsize_t));
+    node->line_offsets_capacity = capacity;
+  }
+  node->line_offsets[node->line_offsets_count++] = offset;
+}
+
 static void add_line(cmark_node *node, cmark_chunk *ch, cmark_parser *parser) {
-  int chars_to_tab;
+  int chars_to_tab = 0;
   int i;
   assert(node->flags & CMARK_NODE__OPEN);
   if (parser->partially_consumed_tab) {
@@ -241,6 +251,9 @@ static void add_line(cmark_node *node, cmark_chunk *ch, cmark_parser *parser) {
       cmark_strbuf_putc(&node->content, ' ');
     }
   }
+  // The spaces standing in for a partially consumed tab come before the
+  // content that starts at `offset` in the source line.
+  add_line_offset(node, parser->offset - chars_to_tab, parser);
   cmark_strbuf_put(&node->content, ch->data + parser->offset,
                    ch->len - parser->offset);
 }
@@ -302,7 +315,24 @@ static bool resolve_reference_link_definitions(
     chunk.data += pos;
     chunk.len -= pos;
   }
-  cmark_strbuf_drop(node_content, (node_content->size - chunk.len));
+  bufsize_t removed = node_content->size - chunk.len;
+  if (removed > 0 && b->line_offsets) {
+    // The paragraph now starts on the line after the last removed newline.
+    int lines = 0;
+    for (bufsize_t i = 0; i < removed; i++) {
+      if (node_content->ptr[i] == '\n' ||
+          (node_content->ptr[i] == '\r' && (i + 1 >= removed || node_content->ptr[i + 1] != '\n')))
+        lines++;
+    }
+    if (lines > 0 && lines < b->line_offsets_count) {
+      memmove(b->line_offsets, b->line_offsets + lines,
+              (b->line_offsets_count - lines) * sizeof(bufsize_t));
+      b->line_offsets_count -= lines;
+      b->start_line += lines;
+      b->start_column = b->line_offsets[0] + 1;
+    }
+  }
+  cmark_strbuf_drop(node_content, removed);
   return !is_blank(&b->content, 0);
 }
 

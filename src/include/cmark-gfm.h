@@ -828,6 +828,13 @@ char *cmark_render_latex_with_mem(cmark_node *root, int options, int width, cmar
  */
 #define CMARK_OPT_TABLE_ROWSPAN_DITTO (1 << 21)
 
+/** Keep backslash escapes and entities in text nodes of their own instead of
+ * merging them with adjacent text. Then every other text node is verbatim
+ * source text, so with \c CMARK_OPT_SOURCEPOS each of its characters can be
+ * mapped back to the source.
+ */
+#define CMARK_OPT_SEPARATE_ESCAPES (1 << 22)
+
 /**
  * ## Version information
  */

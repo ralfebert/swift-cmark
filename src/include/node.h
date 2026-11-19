@@ -57,10 +57,13 @@ enum cmark_node__internal_flags {
   CMARK_NODE__OPEN = (1 << 0),
   CMARK_NODE__LAST_LINE_BLANK = (1 << 1),
   CMARK_NODE__LAST_LINE_CHECKED = (1 << 2),
+  // A text node whose literal isn't its source text (escape, entity), kept
+  // apart from adjacent text with CMARK_OPT_SEPARATE_ESCAPES.
+  CMARK_NODE__DECODED_TEXT = (1 << 3),
 
   // Extensions can register custom flags by calling `cmark_register_node_flag`.
   // This is the starting value for the custom flags.
-  CMARK_NODE__REGISTER_FIRST = (1 << 3),
+  CMARK_NODE__REGISTER_FIRST = (1 << 4),
 };
 
 typedef uint16_t cmark_node_internal_flags;
@@ -82,6 +85,25 @@ struct cmark_node {
   int end_line;
   int end_column;
   int internal_offset;
+
+  /**
+   * For blocks whose content is parsed as inlines: the byte offset in its
+   * source line at which each line of `content` starts. Inline source
+   * positions use it to account for stripped indentation and container
+   * prefixes on continuation lines.
+   */
+  bufsize_t *line_offsets;
+  int line_offsets_count;
+  int line_offsets_capacity;
+
+  /**
+   * Offsets in `content` before which a source byte was removed (the
+   * backslash of an escaped pipe in a table cell), so inline source
+   * positions can be mapped back to the source.
+   */
+  bufsize_t *removed_bytes;
+  int removed_bytes_count;
+
   uint16_t type;
   cmark_node_internal_flags flags;
   int backtick_count;

@@ -17,6 +17,33 @@ void cmark_gfm_core_extensions_ensure_registered(void);
 CMARK_GFM_EXPORT
 uint16_t cmark_gfm_extensions_get_table_columns(cmark_node *node);
 
+/** The parts of a wikilink `[[target#subpath|alias]]`.
+ */
+typedef enum {
+  CMARK_GFM_WIKILINK_TARGET = 0,
+  CMARK_GFM_WIKILINK_SUBPATH = 1,
+  CMARK_GFM_WIKILINK_ALIAS = 2,
+} cmark_gfm_wikilink_part;
+
+/** The trimmed text of a part of a wikilink node, or NULL if the link has no
+ * such part (no `#` or `|`). The target is never NULL, but can be empty
+ * (`[[#Heading]]`).
+ */
+CMARK_GFM_EXPORT
+const char *cmark_gfm_extensions_get_wikilink_part(cmark_node *node, cmark_gfm_wikilink_part part);
+
+/** The source columns of a part of a wikilink node on its line: 1-based, in
+ * bytes, `end_column` exclusive. Returns 0 if the link has no such part.
+ */
+CMARK_GFM_EXPORT
+int cmark_gfm_extensions_get_wikilink_part_columns(cmark_node *node, cmark_gfm_wikilink_part part,
+                                                   int *start_column, int *end_column);
+
+/** Whether the wikilink is an embed, `![[target]]`.
+ */
+CMARK_GFM_EXPORT
+int cmark_gfm_extensions_get_wikilink_is_embed(cmark_node *node);
+
 /** Sets the number of columns for the table, returning 1 on success and 0 on error.
  */
 CMARK_GFM_EXPORT

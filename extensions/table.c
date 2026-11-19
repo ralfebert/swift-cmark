@@ -31,6 +31,9 @@ typedef struct {
   cmark_strbuf *buf;
   int start_offset, end_offset, internal_offset;
   node_cell_data *cell_data;
+  // Offsets in `buf` before which unescape_pipes removed a backslash.
+  bufsize_t *removed_bytes;
+  int removed_bytes_count;
 } node_cell;
 
 typedef struct {
@@ -55,6 +58,8 @@ static void free_table_cell(cmark_mem *mem, node_cell *cell) {
   mem->free(cell->buf);
   if (cell->cell_data)
     mem->free(cell->cell_data);
+  if (cell->removed_bytes)
+    mem->free(cell->removed_bytes);
 }
 
 static void free_row_cells(cmark_mem *mem, table_row *row) {
@@ -220,7 +225,10 @@ static int increment_cell_rowspan(cmark_node *node) {
   return 1;
 }
 
-static cmark_strbuf *unescape_pipes(cmark_mem *mem, unsigned char *string, bufsize_t len)
+// Unescapes `\|`. If `removed` is given, it gets the offsets in the result
+// before which a backslash was removed, so source positions can be mapped back.
+static cmark_strbuf *unescape_pipes(cmark_mem *mem, unsigned char *string, bufsize_t len,
+                                    bufsize_t **removed, int *removed_count)
 {
   cmark_strbuf *res = (cmark_strbuf *)mem->calloc(1, sizeof(cmark_strbuf));
   bufsize_t r, w;
@@ -230,8 +238,13 @@ static cmark_strbuf *unescape_pipes(cmark_mem *mem, unsigned char *string, bufsi
   cmark_strbuf_putc(res, '\0');
 
   for (r = 0, w = 0; r < len; ++r) {
-    if (res->ptr[r] == '\\' && res->ptr[r + 1] == '|')
+    if (res->ptr[r] == '\\' && res->ptr[r + 1] == '|') {
       r++;
+      if (removed) {
+        *removed = (bufsize_t *)mem->realloc(*removed, (*removed_count + 1) * sizeof(bufsize_t));
+        (*removed)[(*removed_count)++] = w;
+      }
+    }
 
     res->ptr[w++] = res->ptr[r];
   }
@@ -296,8 +309,10 @@ static table_row *row_from_string(cmark_syntax_extension *self,
       // We are guaranteed to have a cell, since (1) either we found some
       // content and cell_matched, or (2) we found an empty cell followed by a
       // pipe.
+      bufsize_t *removed_bytes = NULL;
+      int removed_bytes_count = 0;
       cmark_strbuf *cell_buf = unescape_pipes(parser->mem, string + offset,
-          cell_matched);
+          cell_matched, &removed_bytes, &removed_bytes_count);
       cmark_strbuf_trim(cell_buf);
 
       node_cell *cell = append_row_cell(parser->mem, row);
@@ -305,9 +320,13 @@ static table_row *row_from_string(cmark_syntax_extension *self,
         int_overflow_abort = 1;
         cmark_strbuf_free(cell_buf);
         parser->mem->free(cell_buf);
+        if (removed_bytes)
+          parser->mem->free(removed_bytes);
         break;
       }
       cell->buf = cell_buf;
+      cell->removed_bytes = removed_bytes;
+      cell->removed_bytes_count = removed_bytes_count;
       cell->start_offset = offset;
       if (cell_matched > 0)
         cell->end_offset = offset + cell_matched - 1;
@@ -407,7 +426,7 @@ static void try_inserting_table_header_paragraph(cmark_parser *parser,
 
   paragraph = cmark_node_new_with_mem(CMARK_NODE_PARAGRAPH, parser->mem);
 
-  paragraph_content = unescape_pipes(parser->mem, parent_string, paragraph_offset);
+  paragraph_content = unescape_pipes(parser->mem, parent_string, paragraph_offset, NULL, NULL);
   cmark_strbuf_trim(paragraph_content);
   cmark_node_set_string_content(paragraph, (char *) paragraph_content->ptr);
   cmark_strbuf_free(paragraph_content);
@@ -529,6 +548,9 @@ static cmark_node *try_opening_table_header(cmark_syntax_extension *self,
     header_cell->end_column = parent_container->start_column + cell->end_offset;
     header_cell->as.opaque = cell->cell_data;
     cell->cell_data = NULL;
+    header_cell->removed_bytes = cell->removed_bytes;
+    header_cell->removed_bytes_count = cell->removed_bytes_count;
+    cell->removed_bytes = NULL;
     cmark_node_set_string_content(header_cell, (char *) cell->buf->ptr);
     cmark_node_set_syntax_extension(header_cell, self);
     set_cell_index(header_cell, i);
@@ -616,6 +638,9 @@ static cmark_node *try_opening_table_row(cmark_syntax_extension *self,
       node->end_column = parent_container->start_column + cell->end_offset;
       node->as.opaque = cell->cell_data;
       cell->cell_data = NULL;
+      node->removed_bytes = cell->removed_bytes;
+      node->removed_bytes_count = cell->removed_bytes_count;
+      cell->removed_bytes = NULL;
       cmark_node_set_string_content(node, (char *) cell->buf->ptr);
       cmark_node_set_syntax_extension(node, self);
       set_cell_index(node, i);

@@ -206,6 +206,11 @@ static void S_free_nodes(cmark_node *e) {
   while (e != NULL) {
     cmark_strbuf_free(&e->content);
 
+    if (e->line_offsets)
+      NODE_MEM(e)->free(e->line_offsets);
+    if (e->removed_bytes)
+      NODE_MEM(e)->free(e->removed_bytes);
+
     if (e->user_data && e->user_data_free_func)
       e->user_data_free_func(NODE_MEM(e), e->user_data);
 

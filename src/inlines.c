@@ -63,6 +63,15 @@ typedef struct subject{
   bufsize_t pos;
   int block_offset;
   int column_offset;
+  // Where each line of the input starts in its source line, and the line
+  // number of the first one (see `cmark_node.line_offsets`).
+  const bufsize_t *line_offsets;
+  int line_offsets_count;
+  int first_line;
+  // Input offsets before which a source byte was removed (see
+  // `cmark_node.removed_bytes`).
+  const bufsize_t *removed_bytes;
+  int removed_bytes_count;
   cmark_map *refmap;
   delimiter *last_delim;
   bracket *last_bracket;
@@ -93,6 +102,24 @@ static void subject_from_buf(cmark_mem *mem, int line_number, int block_offset, 
                              cmark_chunk *buffer, cmark_map *refmap);
 static bufsize_t subject_find_special_char(cmark_parser *parser, subject *subj, int options);
 
+// The 1-based source column of the input byte at `pos`, which is on the
+// current line.
+static inline int S_column(subject *subj, bufsize_t pos) {
+  int column = pos + 1 + subj->column_offset + subj->block_offset;
+  for (int i = 0; i < subj->removed_bytes_count && subj->removed_bytes[i] <= pos; i++)
+    column++;
+  return column;
+}
+
+// Moves on by `n` lines. Each line of the input can start at a different
+// column in the source: container prefixes and indentation are stripped.
+static inline void S_advance_lines(subject *subj, int n) {
+  subj->line += n;
+  int index = subj->line - subj->first_line;
+  if (subj->line_offsets && index >= 0 && index < subj->line_offsets_count)
+    subj->block_offset = subj->line_offsets[index];
+}
+
 // Create an inline with a literal string value.
 static inline cmark_node *make_literal(subject *subj, cmark_node_type t,
                                        int start_column, int end_column,
@@ -103,8 +130,8 @@ static inline cmark_node *make_literal(subject *subj, cmark_node_type t,
   e->as.literal = s;
   e->start_line = e->end_line = subj->line;
   // columns are 1 based.
-  e->start_column = start_column + 1 + subj->column_offset + subj->block_offset;
-  e->end_column = end_column + 1 + subj->column_offset + subj->block_offset;
+  e->start_column = S_column(subj, start_column);
+  e->end_column = S_column(subj, end_column);
   return e;
 }
 
@@ -188,8 +215,8 @@ static inline cmark_node *make_autolink(subject *subj, int start_column,
   link->as.link.url = cmark_clean_autolink(subj->mem, &url, is_email);
   link->as.link.title = cmark_chunk_literal("");
   link->start_line = link->end_line = subj->line;
-  link->start_column = start_column + 1 + subj->column_offset + subj->block_offset;
-  link->end_column = end_column + 1 + subj->column_offset + subj->block_offset;
+  link->start_column = S_column(subj, start_column);
+  link->end_column = S_column(subj, end_column);
   append_child(link, make_str_with_entities(subj, start_column + 1, end_column - 1, &url));
   return link;
 }
@@ -204,6 +231,11 @@ static void subject_from_buf(cmark_mem *mem, int line_number, int block_offset, 
   e->pos = 0;
   e->block_offset = block_offset;
   e->column_offset = 0;
+  e->line_offsets = NULL;
+  e->line_offsets_count = 0;
+  e->first_line = line_number;
+  e->removed_bytes = NULL;
+  e->removed_bytes_count = 0;
   e->refmap = refmap;
   e->last_delim = NULL;
   e->last_bracket = NULL;
@@ -309,9 +341,9 @@ static void adjust_subj_node_newlines(subject *subj, cmark_node *node, int match
   int since_newline;
   int newlines = count_newlines(subj, subj->pos - matchlen - extra, matchlen, &since_newline);
   if (newlines) {
-    subj->line += newlines;
+    S_advance_lines(subj, newlines);
     node->end_line += newlines;
-    node->end_column = since_newline;
+    node->end_column = since_newline + subj->block_offset;
     subj->column_offset = -subj->pos + since_newline + extra;
   }
 }
@@ -856,7 +888,7 @@ static cmark_node *handle_backslash(cmark_parser *parser, subject *subj) {
     // A hard line break: account for the consumed newline so that
     // subsequent nodes get correct source positions, mirroring
     // handle_newline below.
-    ++subj->line;
+    S_advance_lines(subj, 1);
     subj->column_offset = -subj->pos;
     // skip spaces at beginning of line
     skip_spaces(subj);
@@ -1257,7 +1289,7 @@ static cmark_node *handle_close_bracket_attribute(cmark_parser *parser, subject 
   inl->as.attribute.attributes = attributes;
   inl->start_line = inl->end_line = subj->line;
   inl->start_column = opener->inl_text->start_column;
-  inl->end_column = subj->pos + subj->column_offset + subj->block_offset;
+  inl->end_column = S_column(subj, subj->pos - 1);
   cmark_node_insert_before(opener->inl_text, inl);
   // Add content text:
   tmp = opener->inl_text->next;
@@ -1405,7 +1437,7 @@ noMatch:
 
       // the start and end of the footnote ref is the opening and closing brace
       // i.e. the subject's current position, and the opener's start_column
-      int fnref_end_column = subj->pos + subj->column_offset + subj->block_offset;
+      int fnref_end_column = S_column(subj, subj->pos - 1);
       int fnref_start_column = opener->inl_text->start_column;
 
       // any given node delineates a substring of the line being processed,
@@ -1473,7 +1505,7 @@ match:
   inl->start_line = opener->inl_text->start_line;
   inl->start_column = opener->inl_text->start_column;
   inl->end_line = subj->line;
-  inl->end_column = subj->pos + subj->column_offset + subj->block_offset;
+  inl->end_column = S_column(subj, subj->pos - 1);
   cmark_node_insert_before(opener->inl_text, inl);
   // Add link text:
   tmp = opener->inl_text->next;
@@ -1511,7 +1543,7 @@ static cmark_node *handle_newline(subject *subj) {
   if (peek_at(subj, subj->pos) == '\n') {
     advance(subj);
   }
-  ++subj->line;
+  S_advance_lines(subj, 1);
   subj->column_offset = -subj->pos;
   // skip spaces at beginning of line
   skip_spaces(subj);
@@ -1585,6 +1617,17 @@ void cmark_inlines_remove_special_character(cmark_parser *parser, unsigned char 
     parser->skip_chars[c] = 0;
 }
 
+// Marks a text node that isn't the source text at `start..<subj->pos`, so
+// that it isn't merged with adjacent text.
+static void S_mark_decoded_text(subject *subj, cmark_node *node, bufsize_t start) {
+  if (node == NULL || node->type != CMARK_NODE_TEXT)
+    return;
+  bufsize_t len = subj->pos - start;
+  if (node->as.literal.len != len ||
+      memcmp(node->as.literal.data, subj->input.data + start, len) != 0)
+    node->flags |= CMARK_NODE__DECODED_TEXT;
+}
+
 static cmark_node *try_extensions(cmark_parser *parser,
                                   cmark_node *parent,
                                   unsigned char c,
@@ -1615,6 +1658,14 @@ static int parse_inline(cmark_parser *parser, subject *subj, cmark_node *parent,
   if (c == 0) {
     return 0;
   }
+  // Extensions get the first try at brackets, e.g. for [[wikilinks]].
+  if (c == '[' || c == '!') {
+    new_inl = try_extensions(parser, parent, c, subj);
+    if (new_inl) {
+      append_child(parent, new_inl);
+      return 1;
+    }
+  }
   switch (c) {
   case '\r':
   case '\n':
@@ -1630,9 +1681,13 @@ static int parse_inline(cmark_parser *parser, subject *subj, cmark_node *parent,
     break;
   case '\\':
     new_inl = handle_backslash(parser, subj);
+    if (options & CMARK_OPT_SEPARATE_ESCAPES)
+      S_mark_decoded_text(subj, new_inl, initpos);
     break;
   case '&':
     new_inl = handle_entity(subj);
+    if (options & CMARK_OPT_SEPARATE_ESCAPES)
+      S_mark_decoded_text(subj, new_inl, initpos);
     break;
   case '<':
     new_inl = handle_pointy_brace(subj, options);
@@ -1697,7 +1752,10 @@ static int parse_inline(cmark_parser *parser, subject *subj, cmark_node *parent,
           cmark_chunk_rtrim(&contents);
         }
 
-        new_inl = make_str(subj, startpos, endpos - 1, contents);
+        // The node covers just its text, not the stripped spaces.
+        new_inl = make_str(subj, startpos,
+                           contents.len > 0 ? startpos + contents.len - 1 : endpos - 1,
+                           contents);
       }
     }
   }
@@ -1717,6 +1775,13 @@ void cmark_parse_inlines(cmark_parser *parser,
   subject subj;
   cmark_chunk content = {parent->content.ptr, parent->content.size, 0};
   subject_from_buf(parser->mem, parent->start_line, parent->start_column - 1 + parent->internal_offset, &subj, &content, refmap);
+  if (parent->line_offsets_count > 0) {
+    subj.line_offsets = parent->line_offsets;
+    subj.line_offsets_count = parent->line_offsets_count;
+    subj.block_offset = parent->line_offsets[0];
+  }
+  subj.removed_bytes = parent->removed_bytes;
+  subj.removed_bytes_count = parent->removed_bytes_count;
   if ((options & CMARK_OPT_PRESERVE_WHITESPACE) == 0)
     cmark_chunk_rtrim(&subj.input);
 
@@ -1977,7 +2042,7 @@ void cmark_inline_parser_set_offset(cmark_inline_parser *parser, int offset) {
 }
 
 int cmark_inline_parser_get_column(cmark_inline_parser *parser) {
-  return parser->pos + 1 + parser->column_offset + parser->block_offset;
+  return S_column(parser, parser->pos);
 }
 
 cmark_chunk *cmark_inline_parser_get_chunk(cmark_inline_parser *parser) {

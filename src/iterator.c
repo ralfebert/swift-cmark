@@ -105,14 +105,11 @@ void cmark_consolidate_text_nodes(cmark_node *root) {
   while ((ev_type = cmark_iter_next(iter)) != CMARK_EVENT_DONE) {
     cur = cmark_iter_get_node(iter);
     if (ev_type == CMARK_EVENT_ENTER && cur->type == CMARK_NODE_TEXT &&
-        !(cur->flags & CMARK_NODE__DECODED_TEXT) &&
-        cur->next && cur->next->type == CMARK_NODE_TEXT &&
-        !(cur->next->flags & CMARK_NODE__DECODED_TEXT)) {
+        cur->next && cur->next->type == CMARK_NODE_TEXT) {
       cmark_strbuf_clear(&buf);
       cmark_strbuf_put(&buf, cur->as.literal.data, cur->as.literal.len);
       tmp = cur->next;
-      while (tmp && tmp->type == CMARK_NODE_TEXT &&
-             !(tmp->flags & CMARK_NODE__DECODED_TEXT)) {
+      while (tmp && tmp->type == CMARK_NODE_TEXT) {
         cmark_iter_next(iter); // advance pointer
         cmark_strbuf_put(&buf, tmp->as.literal.data, tmp->as.literal.len);
         cur->end_column = tmp->end_column;

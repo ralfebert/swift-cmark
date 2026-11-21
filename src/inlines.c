@@ -1617,17 +1617,6 @@ void cmark_inlines_remove_special_character(cmark_parser *parser, unsigned char 
     parser->skip_chars[c] = 0;
 }
 
-// Marks a text node that isn't the source text at `start..<subj->pos`, so
-// that it isn't merged with adjacent text.
-static void S_mark_decoded_text(subject *subj, cmark_node *node, bufsize_t start) {
-  if (node == NULL || node->type != CMARK_NODE_TEXT)
-    return;
-  bufsize_t len = subj->pos - start;
-  if (node->as.literal.len != len ||
-      memcmp(node->as.literal.data, subj->input.data + start, len) != 0)
-    node->flags |= CMARK_NODE__DECODED_TEXT;
-}
-
 static cmark_node *try_extensions(cmark_parser *parser,
                                   cmark_node *parent,
                                   unsigned char c,
@@ -1681,13 +1670,9 @@ static int parse_inline(cmark_parser *parser, subject *subj, cmark_node *parent,
     break;
   case '\\':
     new_inl = handle_backslash(parser, subj);
-    if (options & CMARK_OPT_SEPARATE_ESCAPES)
-      S_mark_decoded_text(subj, new_inl, initpos);
     break;
   case '&':
     new_inl = handle_entity(subj);
-    if (options & CMARK_OPT_SEPARATE_ESCAPES)
-      S_mark_decoded_text(subj, new_inl, initpos);
     break;
   case '<':
     new_inl = handle_pointy_brace(subj, options);

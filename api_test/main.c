@@ -1613,21 +1613,6 @@ static void wikilinks(test_batch_runner *runner) {
 
 }
 
-static void separate_escapes(test_batch_runner *runner) {
-  check_inlines(runner, "a \\*b\\* &amp; c\n", CMARK_OPT_SEPARATE_ESCAPES, "",
-                "text 1:1-1:2 \"a \"\n"
-                "text 1:3-1:4 \"*\"\n"
-                "text 1:5-1:5 \"b\"\n"
-                "text 1:6-1:7 \"*\"\n"
-                "text 1:8-1:8 \" \"\n"
-                "text 1:9-1:13 \"&\"\n"
-                "text 1:14-1:15 \" c\"\n",
-                "escapes and entities in text nodes of their own");
-  check_inlines(runner, "a \\*b\\* &amp; c\n", 0, "",
-                "text 1:1-1:15 \"a *b* & c\"\n",
-                "merged without the option");
-}
-
 static void compare_table_spans_html(test_batch_runner *runner, const char *markdown, bool use_ditto,
                                      const char *expected_html, const char *msg) {
   int options = CMARK_OPT_TABLE_SPANS;
@@ -1823,7 +1808,6 @@ int main() {
   continuation_line_sourcepos(runner);
   table_escaped_pipe_sourcepos(runner);
   wikilinks(runner);
-  separate_escapes(runner);
 
   test_print_summary(runner);
   retval = test_ok(runner) ? 0 : 1;

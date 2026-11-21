@@ -181,8 +181,6 @@ int main(int argc, char *argv[]) {
       options |= CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE;
     } else if (strcmp(argv[i], "--sourcepos") == 0) {
       options |= CMARK_OPT_SOURCEPOS;
-    } else if (strcmp(argv[i], "--separate-escapes") == 0) {
-      options |= CMARK_OPT_SEPARATE_ESCAPES;
     } else if (strcmp(argv[i], "--hardbreaks") == 0) {
       options |= CMARK_OPT_HARDBREAKS;
     } else if (strcmp(argv[i], "--nobreaks") == 0) {
